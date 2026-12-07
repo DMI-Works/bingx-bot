@@ -42,7 +42,7 @@ from typing import Callable, Dict, Optional, Set
 
 from .registry import register_strategy
 from .base_strategy import BaseStrategy
-from .indicators import atr, interval_to_ms, pct_return
+from .indicators import atr, ema, interval_to_ms, pct_return
 from ..common.position_math import position_key, side_sign
 from ..events import EventBus, Event, EventType
 
@@ -55,6 +55,15 @@ _MAX_NOT_READY_ATTEMPTS = 5
 _NOT_READY_RETRY_SECONDS = 3.0
 _ERROR_RETRY_SECONDS = 10.0
 _TICKERS_TTL_SECONDS = 900.0
+
+# режим рынка: EMA20 против EMA50 по BTC на закрытых 4ч свечах
+_MARKET_SYMBOL = 'BTC-USDT'
+_MARKET_TIMEFRAME = '4h'
+_MARKET_EMA_FAST = 20
+_MARKET_EMA_SLOW = 50
+_MARKET_TTL_SECONDS = 300.0
+_MARKET_ATTEMPTS = 3
+_MARKET_RETRY_SECONDS = 2.0
 
 
 @register_strategy('TsMomentumStrategy')
@@ -74,6 +83,10 @@ class TsMomentumStrategy(BaseStrategy):
         # дизастер-стоп (× ATR) — страховка от гэпа, НЕ рабочий выход; он же
         # задаёт дистанцию для риск-сайзинга, т.е. vol-target размер позиции
         'disaster_stop_atr': 4.0,
+        # вход только в сторону рынка: BTC 4ч бычий — лонги, медвежий — шорты.
+        # Открытые позиции фильтр не трогает. Бэктест 2024-2026: убыток на
+        # сделку меньше во всех трёх периодах, но в среднем всё ещё минус
+        'market_filter': True,
         # фильтры монеты
         'min_quote_volume_24h_usdt': 20_000_000,
         'excluded_symbol_prefixes': 'NCFX,NCCO,NCSK,NCSI',
@@ -121,6 +134,8 @@ class TsMomentumStrategy(BaseStrategy):
         self._not_ready_attempts: Dict[str, int] = {}
         self._volume_cache: tuple = (0.0, {})
         self._volume_lock = asyncio.Lock()
+        self._market_cache: tuple = (0.0, None)  # (время, 'LONG' | 'SHORT' | None)
+        self._market_lock = asyncio.Lock()
         self._liquidity_logged: Set[str] = set()
         self._excluded_prefixes: tuple = ()
         self._refresh_derived_params()
@@ -184,6 +199,9 @@ class TsMomentumStrategy(BaseStrategy):
 
         if p['mode'] not in ('long_short', 'long_flat'):
             raise ValueError(f"mode must be 'long_short' or 'long_flat', got {p['mode']!r}")
+
+        if not isinstance(p['market_filter'], bool):
+            raise ValueError(f"market_filter must be true/false, got {p['market_filter']!r}")
 
         volume = p['min_quote_volume_24h_usdt']
         if isinstance(volume, bool) or not isinstance(volume, (int, float)) or float(volume) < 0:
@@ -395,6 +413,14 @@ class TsMomentumStrategy(BaseStrategy):
             logger.info(f"[{symbol}] TsMomentum TARGET flat: mom({p['lookback_days']}d)={mom*100:+.2f}%")
             return self._remember_target(symbol, bucket, target)
 
+        if p['market_filter']:
+            market = await self._market_side()
+            if market != desired:
+                # цель без stop_loss_price: позицию в эту сторону держим, встречную
+                # закрываем, новую SimpleTrader не откроет
+                logger.info(f"[{symbol}] TsMomentum: вход {desired} пропущен — рынок (BTC 4ч): {market}")
+                return self._remember_target(symbol, bucket, target)
+
         # 3) позиции нет, есть сигнал -> OPEN с vol-target сайзингом
         atr_value = atr(highs, lows, closes, p['atr_period'])[-1]
         if atr_value is None or atr_value <= 0:
@@ -454,6 +480,32 @@ class TsMomentumStrategy(BaseStrategy):
         tf_ms = interval_to_ms(self._params['timeframe'])
         bucket_now = int(time.time() * 1000) // tf_ms
         return [dict(t) for b, t in self.last_targets.values() if b == bucket_now]
+
+    async def _market_side(self) -> Optional[str]:
+        """Бычий рынок -> 'LONG', медвежий -> 'SHORT', нет данных -> None (без входов)."""
+        async with self._market_lock:
+            fetched_at, side = self._market_cache
+            if time.time() - fetched_at <= _MARKET_TTL_SECONDS:
+                return side
+            for attempt in range(1, _MARKET_ATTEMPTS + 1):
+                try:
+                    klines = await self.bingx_client.get_klines(_MARKET_SYMBOL, _MARKET_TIMEFRAME, limit=300)
+                    break
+                except Exception as e:
+                    if attempt == _MARKET_ATTEMPTS:
+                        # не кэшируем и не роняем сверку: закрытие по развороту важнее
+                        logger.warning(f"TsMomentum: не удалось определить режим рынка: {e}")
+                        return None
+                    await asyncio.sleep(_MARKET_RETRY_SECONDS)
+            tf_ms = interval_to_ms(_MARKET_TIMEFRAME)
+            now_ms = time.time() * 1000
+            closes = [float(k['close']) for k in klines if int(k['time']) + tf_ms <= now_ms]
+            side = None
+            if len(closes) >= _MARKET_EMA_SLOW:
+                diff = ema(closes, _MARKET_EMA_FAST)[-1] - ema(closes, _MARKET_EMA_SLOW)[-1]
+                side = 'LONG' if diff > 0 else 'SHORT' if diff < 0 else None
+            self._market_cache = (time.time(), side)
+            return side
 
     async def _passes_liquidity_filter(self, symbol: str) -> bool:
         min_volume = self._params['min_quote_volume_24h_usdt']

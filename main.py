@@ -149,6 +149,9 @@ async def run_bot(config: ConfigLoader) -> None:
     tsmom_strategy = strategy_manager.get('TsMomentumStrategy')
     if tsmom_strategy is not None:
         tsmom_strategy.set_symbol_pool_provider(lambda: symbol_selector.current_symbols)
+    fast_strategy = strategy_manager.get('FastImpulseStrategy')
+    if fast_strategy is not None:
+        fast_strategy.set_symbol_pool_provider(lambda: symbol_selector.current_symbols)
 
     # --- Telegram: один бот на всіх, сповіщення — кожному в свій чат ---
     telegram_gateway = None

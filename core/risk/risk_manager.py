@@ -74,6 +74,38 @@ class RiskManager:
     CONSECUTIVE_LOSSES_KEY = 'risk.consecutive_losses'
     STOP_LOSS_STREAK_KEY = 'risk.stop_loss_streak'
     SYMBOL_PAUSES_KEY = 'risk.symbol_pauses'
+    DAILY_PNL_KEY = 'risk.daily_pnl'
+
+    @staticmethod
+    def _utc_day() -> str:
+        return time.strftime('%Y-%m-%d', time.gmtime())
+
+    def get_daily_pnl(self) -> float:
+        """Чистий PnL угод, закритих за поточну добу UTC (переживає рестарт)."""
+        raw = self.settings_manager.get(self.DAILY_PNL_KEY) if self.settings_manager is not None else None
+        if not isinstance(raw, dict) or raw.get('day') != self._utc_day():
+            return 0.0
+        return float(raw.get('pnl') or 0.0)
+
+    async def _add_daily_pnl(self, pnl: float) -> None:
+        if self.settings_manager is None:
+            return
+        try:
+            await self.settings_manager.set(
+                self.DAILY_PNL_KEY, {'day': self._utc_day(), 'pnl': self.get_daily_pnl() + float(pnl or 0.0)}
+            )
+        except Exception as e:
+            logger.error(f"Failed to persist daily pnl: {e}", exc_info=True)
+
+    def _daily_loss_reason(self) -> Optional[str]:
+        getter = getattr(self.settings_manager, 'get_daily_loss_limit_usdt', None)
+        limit = getter() if callable(getter) else 0.0
+        if not isinstance(limit, (int, float)) or limit <= 0:
+            return None
+        pnl = self.get_daily_pnl()
+        if pnl > -limit:
+            return None
+        return f"Daily loss limit reached: {pnl:.2f} USDT today (limit -{limit:g}), next entries after 00:00 UTC"
 
     def _load_stop_loss_state(self) -> None:
         if self.settings_manager is None:
@@ -349,6 +381,11 @@ class RiskManager:
             logger.warning(reason)
             return False, reason
 
+        daily_reason = self._daily_loss_reason()
+        if daily_reason:
+            logger.warning(daily_reason)
+            return False, daily_reason
+
         try:
             real_positions = await self._get_real_open_positions()
         except Exception as e:
@@ -441,6 +478,7 @@ class RiskManager:
         if pnl is None:
             pnl = event.data.get('realized_pnl', 0.0)
         symbol = event.data.get('symbol')
+        await self._add_daily_pnl(pnl)
         await self._register_closed_trade(pnl, event.data.get('close_order_type'))
         await self.position_closed(pnl=pnl, symbol=symbol)
 

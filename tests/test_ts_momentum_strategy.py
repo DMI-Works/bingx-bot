@@ -70,6 +70,7 @@ def _strategy(closes, pool=None):
     cfg = TsMomentumStrategy.build_config(None)
     cfg['lookback_days'] = 5
     cfg['atr_period'] = 3
+    cfg['market_filter'] = False  # перевіряється окремо (tests/test_market_filter.py)
     cfg['min_quote_volume_24h_usdt'] = 0  # вимкнути фільтр ліквідності в тестах
     s = TsMomentumStrategy(EventBus(), cfg, bingx_client=FakeExchange(closes))
     s.set_symbol_pool_provider(lambda: (pool if pool is not None else {'BTC-USDT'}))

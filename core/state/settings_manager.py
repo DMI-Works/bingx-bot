@@ -16,6 +16,7 @@ MIN_MARGIN_KEY = 'trading.min_margin_usdt'
 MAX_MARGIN_KEY = 'trading.max_margin_usdt'
 MAX_STOP_ROI_KEY = 'trading.max_stop_roi_percent'
 MAX_OPEN_POSITIONS_KEY = 'trading.max_open_positions'
+DAILY_LOSS_LIMIT_KEY = 'trading.daily_loss_limit_usdt'
 
 # Мінімальна маржа однієї угоди (USDT), якщо в Mongo ще нічого не записано.
 DEFAULT_MIN_MARGIN_USDT = 10.0
@@ -127,6 +128,13 @@ class SettingsManager:
 
     async def set_max_open_positions(self, value: int) -> None:
         await self.set(MAX_OPEN_POSITIONS_KEY, int(value))
+
+    def get_daily_loss_limit_usdt(self) -> float:
+        """Денний ліміт збитку (USDT, доба UTC). 0 = вимкнено."""
+        try:
+            return max(0.0, float(self.get(DAILY_LOSS_LIMIT_KEY, 0.0)))
+        except (TypeError, ValueError):
+            return 0.0
 
     # ---------- whitelist / blacklist монет (мініапп «Монети») ----------
 
