@@ -211,6 +211,8 @@ export default {
   max_margin_sub: "If a strategy calculated more margin, the size is reduced to this amount (for all strategies). Takes priority over the minimum. 0 — off.",
   max_stop_title: "Maximum stop, % ROI",
   max_stop_sub: "If a strategy's stop is further, the bot pulls it closer; leverage stays the same. Liquidation is around 100% ROI, so the maximum is 90. At 10x: 70% ROI = 7% of price.",
+  max_daily_losses_title: "Losing trades per day",
+  max_daily_losses_sub: "After this many losing trades in a day (UTC) the bot opens nothing new until 00:00 UTC. Open positions are still managed. Choppy days are where the strategy loses most: with 1 the backtest is profitable in all periods. 0 = off.",
   strategies: "Strategies",
   strategies_not_init: "Strategies are not initialised by the bot yet",
   access: "Access",

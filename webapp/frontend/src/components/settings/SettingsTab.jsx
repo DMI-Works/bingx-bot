@@ -96,6 +96,14 @@ export default function SettingsTab() {
             format={(v) => `−${v}%`}
             onSaved={saveRisk}
           />
+          <RiskNumberRow
+            field="max_daily_losses"
+            title={t("max_daily_losses_title")}
+            sub={t("max_daily_losses_sub")}
+            value={settings?.max_daily_losses}
+            format={(v) => (v > 0 ? String(v) : t("off"))}
+            onSaved={saveRisk}
+          />
         </div>
       </div>
 

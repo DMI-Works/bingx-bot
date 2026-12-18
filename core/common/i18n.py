@@ -230,6 +230,7 @@ CATALOG: Dict[str, Dict[str, str]] = {
         "uk": "Введіть значення від 1 до {limit} (ліквідація ~100%)",
     },
     "err_max_positions_range": {"en": "Enter a whole number from 1 to {limit}", "ru": "Введите целое число от 1 до {limit}", "uk": "Введіть ціле число від 1 до {limit}"},
+    "err_max_daily_losses_range": {"en": "Enter a whole number from 0 to {limit}", "ru": "Введите целое число от 0 до {limit}", "uk": "Введіть ціле число від 0 до {limit}"},
     "err_invalid_value": {"en": "Invalid value: {error}", "ru": "Недопустимое значение: {error}", "uk": "Неприпустиме значення: {error}"},
     "err_unknown_lang": {"en": "Unknown language", "ru": "Неизвестный язык", "uk": "Невідома мова"},
 }

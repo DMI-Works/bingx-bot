@@ -17,6 +17,7 @@ MAX_MARGIN_KEY = 'trading.max_margin_usdt'
 MAX_STOP_ROI_KEY = 'trading.max_stop_roi_percent'
 MAX_OPEN_POSITIONS_KEY = 'trading.max_open_positions'
 DAILY_LOSS_LIMIT_KEY = 'trading.daily_loss_limit_usdt'
+MAX_DAILY_LOSSES_KEY = 'trading.max_daily_losses'
 
 # Мінімальна маржа однієї угоди (USDT), якщо в Mongo ще нічого не записано.
 DEFAULT_MIN_MARGIN_USDT = 10.0
@@ -28,6 +29,12 @@ DEFAULT_MAX_STOP_ROI_PERCENT = 30.0
 MAX_STOP_ROI_LIMIT = 90.0
 # Верхня межа ліміту одночасних позицій із мініаппу (захист від опечатки)
 MAX_OPEN_POSITIONS_LIMIT = 50
+# Після N збиткових угод за добу UTC нові входи блокуються до 00:00 UTC.
+# Бектест TsMomentum 2024-2026 (10 монет, max 3 позиції): з 1 — плюс у всіх
+# трьох періодах, гірший день -2.5R замість -21R; збиток у $ як ліміт працює
+# гірше (прибуткові угоди «обнуляють» його і бот далі пиляє боковик). 0 = вимкнено.
+DEFAULT_MAX_DAILY_LOSSES = 1
+MAX_DAILY_LOSSES_LIMIT = 20
 
 _LEGACY_BOOLS = {'True': True, 'False': False}
 
@@ -135,6 +142,16 @@ class SettingsManager:
             return max(0.0, float(self.get(DAILY_LOSS_LIMIT_KEY, 0.0)))
         except (TypeError, ValueError):
             return 0.0
+
+    def get_max_daily_losses(self) -> int:
+        """Скільки збиткових угод за добу UTC дозволено до блокування входів. 0 = вимкнено."""
+        value = self.get(MAX_DAILY_LOSSES_KEY, DEFAULT_MAX_DAILY_LOSSES)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return DEFAULT_MAX_DAILY_LOSSES
+        return int(min(max(value, 0), MAX_DAILY_LOSSES_LIMIT))
+
+    async def set_max_daily_losses(self, value: int) -> None:
+        await self.set(MAX_DAILY_LOSSES_KEY, int(value))
 
     # ---------- whitelist / blacklist монет (мініапп «Монети») ----------
 

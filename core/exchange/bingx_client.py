@@ -446,6 +446,24 @@ class BingXClient:
         self._log_klines(symbol, interval, data)
         return data
 
+    async def get_funding_rate_history(
+        self,
+        symbol: str,
+        start_time: Optional[int] = None,
+        limit: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Історія ставок фандингу: /openApi/swap/v2/quote/fundingRate.
+        Повертає [{fundingRate: float, fundingTime: ms}] від старих до нових."""
+        params = {'symbol': symbol, 'limit': min(limit, 1000)}
+        if start_time is not None:
+            params['startTime'] = start_time
+        response = await self._request('GET', '/openApi/swap/v2/quote/fundingRate', params)
+        rows = [
+            {'fundingRate': float(r['fundingRate']), 'fundingTime': int(r['fundingTime'])}
+            for r in (response.get('data') or [])
+        ]
+        return sorted(rows, key=lambda r: r['fundingTime'])
+
     @staticmethod
     def _log_klines(symbol: str, interval: str, data: List[Dict[str, Any]]) -> None:
         logger.info(f"[{symbol}] get_klines: отримано {len(data)} свічок, interval={interval}")

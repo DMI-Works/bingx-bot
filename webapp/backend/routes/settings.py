@@ -19,7 +19,7 @@ from core.strategies.param_catalog import (
     infer_param_kind,
 )
 
-from core.state.settings_manager import MAX_OPEN_POSITIONS_LIMIT, MAX_STOP_ROI_LIMIT
+from core.state.settings_manager import MAX_DAILY_LOSSES_LIMIT, MAX_OPEN_POSITIONS_LIMIT, MAX_STOP_ROI_LIMIT
 from core.strategies.registry import STRATEGY_REGISTRY
 
 from ..i18n import tr
@@ -103,6 +103,7 @@ def get_settings(request: Request, session=Depends(require_session)):
         "max_margin_usdt": settings_manager.get_max_margin_usdt(),
         "max_stop_roi_percent": settings_manager.get_max_stop_roi_percent(),
         "max_open_positions": session.risk_manager.effective_max_open_positions(),
+        "max_daily_losses": settings_manager.get_max_daily_losses(),
         "testnet": session.testnet,
         "is_admin": admin,
         "strategies": [
@@ -174,7 +175,9 @@ async def set_risk_settings(payload: Dict[str, Any] = Body(...), session=Depends
     без рестарту): min_margin_usdt / max_margin_usdt — мінімальна і максимальна
     маржа угоди (0 = вимкнено, мінімум не може бути більшим за максимум);
     max_stop_roi_percent — найбільший збиток на стопі в % ROI (1..90);
-    max_open_positions — скільки позицій може бути відкрито одночасно."""
+    max_open_positions — скільки позицій може бути відкрито одночасно;
+    max_daily_losses — після стількох збиткових угод за добу UTC нові входи
+    блокуються до 00:00 UTC (0 = вимкнено)."""
     settings_manager = session.settings_manager
 
     def _number(key):
@@ -183,7 +186,8 @@ async def set_risk_settings(payload: Dict[str, Any] = Body(...), session=Depends
             raise HTTPException(status_code=422, detail=f"'{key}' must be a number")
         return float(value)
 
-    if not {"min_margin_usdt", "max_margin_usdt", "max_stop_roi_percent", "max_open_positions"} & payload.keys():
+    if not {"min_margin_usdt", "max_margin_usdt", "max_stop_roi_percent", "max_open_positions",
+            "max_daily_losses"} & payload.keys():
         raise HTTPException(status_code=422, detail="nothing to update")
     margins = {}
     for key in ("min_margin_usdt", "max_margin_usdt"):
@@ -215,12 +219,18 @@ async def set_risk_settings(payload: Dict[str, Any] = Body(...), session=Depends
         if int(value) != value or not 1 <= value <= MAX_OPEN_POSITIONS_LIMIT:
             raise HTTPException(status_code=422, detail=tr("err_max_positions_range", limit=MAX_OPEN_POSITIONS_LIMIT))
         await settings_manager.set_max_open_positions(int(value))
+    if "max_daily_losses" in payload:
+        value = _number("max_daily_losses")
+        if int(value) != value or not 0 <= value <= MAX_DAILY_LOSSES_LIMIT:
+            raise HTTPException(status_code=422, detail=tr("err_max_daily_losses_range", limit=MAX_DAILY_LOSSES_LIMIT))
+        await settings_manager.set_max_daily_losses(int(value))
     logger.info(f"Risk settings updated via mini app: {payload} (user={session.user_id})")
     return {
         "min_margin_usdt": settings_manager.get_min_margin_usdt(),
         "max_margin_usdt": settings_manager.get_max_margin_usdt(),
         "max_stop_roi_percent": settings_manager.get_max_stop_roi_percent(),
         "max_open_positions": session.risk_manager.effective_max_open_positions(),
+        "max_daily_losses": settings_manager.get_max_daily_losses(),
     }
 
 

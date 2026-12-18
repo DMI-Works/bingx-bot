@@ -90,6 +90,7 @@ class TestDailyLossLimit(unittest.IsolatedAsyncioTestCase):
     async def test_blocks_survives_restart_and_resets_next_day(self):
         db = FakeDb()
         db.rows['trading.daily_loss_limit_usdt'] = '18'
+        db.rows['trading.max_daily_losses'] = '0'  # перевіряється окремо нижче
         rm = self._rm(db)
         await self._close(rm, -9.6)
         self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
@@ -101,9 +102,55 @@ class TestDailyLossLimit(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
 
     async def test_off_by_default(self):
-        rm = self._rm(FakeDb())
+        db = FakeDb()
+        db.rows['trading.max_daily_losses'] = '0'
+        rm = self._rm(db)
         await self._close(rm, -1000)
         self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
+
+
+class TestDailyLosingTrades(TestDailyLossLimit):
+    """Після N збиткових угод за добу UTC нові входи блокуються до 00:00 UTC."""
+
+    async def test_default_one_loss_blocks_until_next_day(self):
+        db = FakeDb()
+        rm = self._rm(db)
+        await self._close(rm, 2.0)
+        self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
+        await self._close(rm, -3.9)
+        ok, reason = await rm.can_open_position('ETH-USDT')
+        self.assertFalse(ok)
+        self.assertIn('losing trades', reason)
+        await self._close(rm, 10.0)  # прибуткова угода ліміт не знімає
+        self.assertFalse((await rm.can_open_position('ETH-USDT'))[0])
+        self.assertFalse((await self._rm(db).can_open_position('ETH-USDT'))[0])  # рестарт
+        with mock.patch.object(RiskManager, '_utc_day', return_value='2099-01-01'):
+            self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
+
+    async def test_custom_limit_and_off(self):
+        db = FakeDb()
+        db.rows['trading.max_daily_losses'] = '2'
+        rm = self._rm(db)
+        await self._close(rm, -1)
+        self.assertTrue((await rm.can_open_position('ETH-USDT'))[0])
+        await self._close(rm, -1)
+        self.assertFalse((await rm.can_open_position('ETH-USDT'))[0])
+        db.rows['trading.max_daily_losses'] = '0'
+        self.assertTrue((await self._rm(db).can_open_position('ETH-USDT'))[0])
+
+    async def test_api_validation(self):
+        from fastapi import HTTPException
+        from webapp.backend.routes.settings import set_risk_settings
+        session = mock.MagicMock()
+        sm = session.settings_manager
+        sm.get_min_margin_usdt.return_value = 10.0
+        sm.get_max_margin_usdt.return_value = 100.0
+        sm.set_max_daily_losses = mock.AsyncMock()
+        for bad in (-1, 1.5, 21, True):
+            with self.assertRaises(HTTPException):
+                await set_risk_settings({"max_daily_losses": bad}, session)
+        await set_risk_settings({"max_daily_losses": 0}, session)
+        sm.set_max_daily_losses.assert_awaited_once_with(0)
 
 
 if __name__ == '__main__':

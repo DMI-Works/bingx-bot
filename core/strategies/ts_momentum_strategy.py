@@ -64,6 +64,9 @@ _MARKET_EMA_SLOW = 50
 _MARKET_TTL_SECONDS = 300.0
 _MARKET_ATTEMPTS = 3
 _MARKET_RETRY_SECONDS = 2.0
+# фильтр фандинга: сумма ставок за последние 3 дня
+_FUNDING_WINDOW_MS = 3 * 86_400_000
+_FUNDING_TTL_SECONDS = 1800.0
 
 
 @register_strategy('TsMomentumStrategy')
@@ -87,6 +90,12 @@ class TsMomentumStrategy(BaseStrategy):
         # Открытые позиции фильтр не трогает. Бэктест 2024-2026: убыток на
         # сделку меньше во всех трёх периодах, но в среднем всё ещё минус
         'market_filter': True,
+        # не входить туда, где уже толпа: лонг не открывается, если за 3 дня
+        # лонги заплатили фандинга больше N% (сумма ставок), шорт — если шорты
+        # заплатили больше N%. Открытые позиции фильтр не трогает. 0 = выключен.
+        # Бэктест 2024-2026 (10 монет): лучше во всех трёх периодах и на 9 из 10
+        # монет; на реальных сделках ноября отсеял бы 15 сделок на -4.7$
+        'funding_filter_percent': 0.03,
         # фильтры монеты
         'min_quote_volume_24h_usdt': 20_000_000,
         'excluded_symbol_prefixes': 'NCFX,NCCO,NCSK,NCSI',
@@ -136,6 +145,7 @@ class TsMomentumStrategy(BaseStrategy):
         self._volume_lock = asyncio.Lock()
         self._market_cache: tuple = (0.0, None)  # (время, 'LONG' | 'SHORT' | None)
         self._market_lock = asyncio.Lock()
+        self._funding_cache: Dict[str, tuple] = {}  # symbol -> (время, сумма в %)
         self._liquidity_logged: Set[str] = set()
         self._excluded_prefixes: tuple = ()
         self._refresh_derived_params()
@@ -202,6 +212,11 @@ class TsMomentumStrategy(BaseStrategy):
 
         if not isinstance(p['market_filter'], bool):
             raise ValueError(f"market_filter must be true/false, got {p['market_filter']!r}")
+
+        funding = p['funding_filter_percent']
+        if isinstance(funding, bool) or not isinstance(funding, (int, float)) or not 0 <= funding <= 1:
+            raise ValueError(f"funding_filter_percent must be 0..1 (%), got {funding!r}")
+        p['funding_filter_percent'] = float(funding)
 
         volume = p['min_quote_volume_24h_usdt']
         if isinstance(volume, bool) or not isinstance(volume, (int, float)) or float(volume) < 0:
@@ -421,6 +436,22 @@ class TsMomentumStrategy(BaseStrategy):
                 logger.info(f"[{symbol}] TsMomentum: вход {desired} пропущен — рынок (BTC 4ч): {market}")
                 return self._remember_target(symbol, bucket, target)
 
+        funding_pct = None
+        if p['funding_filter_percent'] > 0:
+            funding_pct = await self._funding_sum_percent(symbol)
+            crowded = (
+                funding_pct is None
+                or (desired == 'LONG' and funding_pct > p['funding_filter_percent'])
+                or (desired == 'SHORT' and funding_pct < -p['funding_filter_percent'])
+            )
+            if crowded:
+                logger.info(
+                    f"[{symbol}] TsMomentum: вход {desired} пропущен — фандинг за 3д "
+                    f"{'нет данных' if funding_pct is None else f'{funding_pct:+.4f}%'} "
+                    f"(порог {p['funding_filter_percent']:g}%)"
+                )
+                return self._remember_target(symbol, bucket, target)
+
         # 3) позиции нет, есть сигнал -> OPEN с vol-target сайзингом
         atr_value = atr(highs, lows, closes, p['atr_period'])[-1]
         if atr_value is None or atr_value <= 0:
@@ -451,6 +482,7 @@ class TsMomentumStrategy(BaseStrategy):
             'atr_pct': atr_value / closes[-1] * 100.0,
             'disaster_stop_distance_pct': stop_distance / price * 100.0,
             'mode': p['mode'],
+            'funding_3d_pct': funding_pct,
         }
 
         target.update({
@@ -506,6 +538,24 @@ class TsMomentumStrategy(BaseStrategy):
                 side = 'LONG' if diff > 0 else 'SHORT' if diff < 0 else None
             self._market_cache = (time.time(), side)
             return side
+
+    async def _funding_sum_percent(self, symbol: str) -> Optional[float]:
+        """Сумма ставок фандинга за 3 дня в % (>0 — платили лонги). None — нет данных."""
+        cached = self._funding_cache.get(symbol)
+        if cached and time.time() - cached[0] <= _FUNDING_TTL_SECONDS:
+            return cached[1]
+        start_ms = int(time.time() * 1000) - _FUNDING_WINDOW_MS
+        try:
+            rows = await self.bingx_client.get_funding_rate_history(symbol, start_time=start_ms, limit=100)
+        except Exception as e:
+            logger.warning(f"[{symbol}] TsMomentum: фандинг не получен: {e}")
+            return None
+        rows = [r for r in rows if r['fundingTime'] >= start_ms]
+        if not rows:
+            return None
+        total = sum(r['fundingRate'] for r in rows) * 100.0
+        self._funding_cache[symbol] = (time.time(), total)
+        return total
 
     async def _passes_liquidity_filter(self, symbol: str) -> bool:
         min_volume = self._params['min_quote_volume_24h_usdt']
